@@ -1,0 +1,71 @@
+name: Build mod
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.8
+
+      - name: Unpack zip and find project
+        id: proj
+        shell: bash
+        run: |
+          find_proj() { find "$1" -maxdepth 4 -name settings.gradle -not -path '*/.git/*' -not -path '*/_unzipped/*' | head -n 1; }
+          f=$(find_proj .)
+          if [ -z "$f" ]; then
+            z=$(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | sort -V | tail -n 1)
+            if [ -z "$z" ]; then echo "No settings.gradle and no .zip in the repository"; ls -R | head -50; exit 1; fi
+            echo "Unpacking $z"
+            mkdir -p _unzipped
+            unzip -q -o "$z" -d _unzipped
+            f=$(find _unzipped -maxdepth 4 -name settings.gradle | head -n 1)
+            if [ -z "$f" ]; then echo "settings.gradle not found inside $z"; ls -R _unzipped | head -50; exit 1; fi
+          fi
+          echo "Project: $(dirname "$f")"
+          echo "dir=$(dirname "$f")" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle build --stacktrace --no-daemon 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+        shell: bash
+
+      - name: Upload jar
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pcmod-jar
+          path: ${{ steps.proj.outputs.dir }}/build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ steps.proj.outputs.dir }}/build.log
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.proj.outputs.dir }}/build/libs/*.jar
+          generate_release_notes: true
